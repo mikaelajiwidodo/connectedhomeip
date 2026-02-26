@@ -124,10 +124,17 @@ const uint8_t kDacPublicKey[] = {
     0xfc, 0x7b, 0x31, 0x6b, 0x39, 0xd9, 0x8e, 0x90, 0xd2, 0x93, 0x77, 0x73, 0x8e, 0x82,
 };
 
+#if CONFIG_ENABLE_AMEBA_OTP
+uint8_t kDacPrivateKey[] = {
+    0xaa, 0xb6, 0x00, 0xae, 0x8a, 0xe8, 0xaa, 0xb7, 0xd7, 0x36, 0x27, 0xc2, 0x17, 0xb7, 0xc2, 0x04,
+    0x70, 0x9c, 0xa6, 0x94, 0x6a, 0xf5, 0xf2, 0xf7, 0x53, 0x08, 0x33, 0xa5, 0x2b, 0x44, 0xfb, 0xff,
+};
+#else
 const uint8_t kDacPrivateKey[] = {
     0xaa, 0xb6, 0x00, 0xae, 0x8a, 0xe8, 0xaa, 0xb7, 0xd7, 0x36, 0x27, 0xc2, 0x17, 0xb7, 0xc2, 0x04,
     0x70, 0x9c, 0xa6, 0x94, 0x6a, 0xf5, 0xf2, 0xf7, 0x53, 0x08, 0x33, 0xa5, 0x2b, 0x44, 0xfb, 0xff,
 };
+#endif
 
 // TODO: This should be moved to a method of P256Keypair
 CHIP_ERROR LoadKeypairFromRaw(ByteSpan private_key, ByteSpan public_key, Crypto::P256Keypair & keypair)
@@ -163,6 +170,19 @@ CHIP_ERROR FactoryDataProvider::Init()
 
     ChipLogProgress(DeviceLayer, "FactoryData of length: %d retrieved successfully", factorydata_len);
     kReadFromFlash = true;
+#elif CONFIG_ENABLE_AMEBA_OTP
+    int32_t bytes_written = WriteDacPrivateKeyToOtp(kDacPrivateKey);
+    memset(kDacPrivateKey, 0xff, sizeof(kDacPrivateKey)); // wipe out DAC Private Key from memory
+    if (bytes_written >= 0)
+    {
+        ChipLogProgress(DeviceLayer, "DAC Private Key is safely written into OTP (%d bytes)", bytes_written);
+        err = CHIP_NO_ERROR;
+    }
+    else
+    {
+        ChipLogError(DeviceLayer, "DAC Private Key is failed to be written into OTP");
+        err = CHIP_ERROR_INTERNAL;
+    }
 #endif // CONFIG_ENABLE_AMEBA_FACTORY_DATA
 
     return err;
@@ -246,6 +266,10 @@ CHIP_ERROR FactoryDataProvider::SignWithDeviceAttestationKey(const ByteSpan & me
 {
     Crypto::P256ECDSASignature signature;
     Crypto::P256Keypair keypair;
+#if CONFIG_ENABLE_AMEBA_OTP
+    int32_t bytes_read = 0;
+    uint8_t DacPrivateKeyBuffer[32] = {0};
+#endif
 
     VerifyOrReturnError(!outSignBuffer.empty(), CHIP_ERROR_INVALID_ARGUMENT);
     VerifyOrReturnError(!messageToSign.empty(), CHIP_ERROR_INVALID_ARGUMENT);
@@ -281,7 +305,19 @@ CHIP_ERROR FactoryDataProvider::SignWithDeviceAttestationKey(const ByteSpan & me
     }
     else
     {
+#if CONFIG_ENABLE_AMEBA_OTP
+        bytes_read = ReadDacPrivateKeyFromOtp(DacPrivateKeyBuffer);
+        if (bytes_read != 32) // 32 is the length of DAC Private Key
+        {
+            ChipLogError(DeviceLayer, "Failed to read DAC Private Key from OTP");
+            memset(DacPrivateKeyBuffer, 0xff, sizeof(DacPrivateKeyBuffer)); // wipe out DAC Private Key from memory
+            return CHIP_ERROR_INTERNAL;
+        }
+        ReturnErrorOnFailure(LoadKeypairFromRaw(ByteSpan(DacPrivateKeyBuffer), ByteSpan(kDacPublicKey), keypair));
+        memset(DacPrivateKeyBuffer, 0xff, sizeof(DacPrivateKeyBuffer)); // wipe out DAC Private Key from memory
+#else
         ReturnErrorOnFailure(LoadKeypairFromRaw(ByteSpan(kDacPrivateKey), ByteSpan(kDacPublicKey), keypair));
+#endif
     }
 #if CONFIG_ENABLE_AMEBA_CRYPTO
     VerifyOrReturnError(signature.SetLength(chip::Crypto::kP256_ECDSA_Signature_Length_Raw) == CHIP_NO_ERROR, CHIP_ERROR_INTERNAL);
